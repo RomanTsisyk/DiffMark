@@ -1,0 +1,11 @@
+{
+  "name": "diffmark-vendor",
+  "private": true,
+  "description": "Web libraries copied into Resources/web/vendor by tools/update-vendor.sh",
+  "dependencies": {
+    "@highlightjs/cdn-assets": "^11.13.0",
+    "diff2html": "^3.8.16",
+    "github-markdown-css": "^5.9.0",
+    "marked": "^15.0.12"
+  }
+}

@@ -1,0 +1,67 @@
+From 1de7f038637b7a49ed43736f6fe1c89e4c6bae8a Mon Sep 17 00:00:00 2001
+From: Jane Doe <jane@example.com>
+Date: Wed, 16 Dec 2026 10:00:00 +0100
+Subject: [PATCH] Cache forecasts for ten minutes
+
+Repeated requests for the same city now return the cached forecast
+until it is older than maxAge. A blank summary shows "No data".
+---
+ src/Forecast.kt          |  4 +++-
+ src/WeatherRepository.kt | 23 ++++++++++++++++++-----
+ 2 files changed, 21 insertions(+), 6 deletions(-)
+
+diff --git a/src/Forecast.kt b/src/Forecast.kt
+index 2af59aa..2fd36b6 100644
+--- a/src/Forecast.kt
++++ b/src/Forecast.kt
+@@ -4,4 +4,6 @@ data class Forecast(
+     val city: String,
+     val temperature: Double,
+     val summary: String,
+-)
++) {
++    val isFreezing: Boolean get() = temperature <= 0.0
++}
+diff --git a/src/WeatherRepository.kt b/src/WeatherRepository.kt
+index 4b9f0c5..b8d0de4 100644
+--- a/src/WeatherRepository.kt
++++ b/src/WeatherRepository.kt
+@@ -1,17 +1,30 @@
+ package demo.weather
+ 
+-class WeatherRepository(private val api: WeatherApi) {
++import kotlin.time.Duration
++import kotlin.time.Duration.Companion.minutes
++
++class WeatherRepository(
++    private val api: WeatherApi,
++    private val clock: Clock,
++    private val maxAge: Duration = 10.minutes,
++) {
++    private val cache = mutableMapOf<String, Cached>()
+ 
+     suspend fun forecast(city: String): Forecast {
+-        val response = api.forecast(city)
+-        return Forecast(
++        cache[city]?.takeIf { clock.now() - it.time < maxAge }?.let { return it.forecast }
++        val response = api.forecast(city.trim())
++        val forecast = Forecast(
+             city = city,
+             temperature = response.temp,
+-            summary = response.text,
++            summary = response.text.ifBlank { "No data" },
+         )
++        cache[city] = Cached(forecast, clock.now())
++        return forecast
+     }
+ 
+     fun clearCache() {
+-        // nothing to clear yet
++        cache.clear()
+     }
++
++    private data class Cached(val forecast: Forecast, val time: Instant)
+ }
+-- 
+2.51.0
+

@@ -1,0 +1,186 @@
+/* DiffMark theme: follows the macOS appearance (Light / Dark). */
+:root {
+  color-scheme: light dark;
+  --bg: #ffffff;
+  --bg-soft: #f5f5f7;
+  --card: #ffffff;
+  --fg: #1d1d1f;
+  --fg-dim: #6e6e73;
+  --border: rgba(0, 0, 0, .10);
+  --border-strong: rgba(0, 0, 0, .16);
+  --accent: #0a84ff;
+  --shadow: 0 1px 2px rgba(0, 0, 0, .05), 0 4px 16px rgba(0, 0, 0, .05);
+  --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace;
+  --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+  --radius: 12px;
+
+  /* diff2html, light */
+  --d2h-bg-color: var(--card);
+  --d2h-border-color: var(--border);
+  --d2h-line-border-color: transparent;
+  --d2h-file-header-bg-color: var(--bg-soft);
+  --d2h-file-header-border-color: var(--border);
+  --d2h-ins-bg-color: #e9f8ee;
+  --d2h-ins-border-color: #bfe8cc;
+  --d2h-ins-highlight-bg-color: #a6e6b9;
+  --d2h-ins-label-color: #1f8a3c;
+  --d2h-del-bg-color: #fdeeee;
+  --d2h-del-border-color: #f3c6c6;
+  --d2h-del-highlight-bg-color: #f7b8b8;
+  --d2h-del-label-color: #c4302b;
+  --d2h-info-bg-color: #eef5ff;
+  --d2h-info-border-color: #d3e4fb;
+  --d2h-empty-placeholder-bg-color: #f7f7f9;
+  --d2h-empty-placeholder-border-color: var(--border);
+  --d2h-selected-color: #d6e8ff;
+  --d2h-dim-color: #9a9aa0;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #1e1e1e;
+    --bg-soft: #262628;
+    --card: #1e1e1e;
+    --fg: #f2f2f7;
+    --fg-dim: #98989f;
+    --border: rgba(255, 255, 255, .09);
+    --border-strong: rgba(255, 255, 255, .16);
+    --accent: #0a84ff;
+    --shadow: 0 1px 2px rgba(0, 0, 0, .4), 0 6px 20px rgba(0, 0, 0, .25);
+
+    --d2h-dark-bg-color: var(--card);
+    --d2h-dark-color: var(--fg);
+    --d2h-dark-border-color: var(--border);
+    --d2h-dark-line-border-color: transparent;
+    --d2h-dark-file-header-bg-color: var(--bg-soft);
+    --d2h-dark-file-header-border-color: var(--border);
+    --d2h-dark-ins-bg-color: rgba(48, 209, 88, .12);
+    --d2h-dark-ins-border-color: rgba(48, 209, 88, .30);
+    --d2h-dark-ins-highlight-bg-color: rgba(48, 209, 88, .34);
+    --d2h-dark-ins-label-color: #30d158;
+    --d2h-dark-del-bg-color: rgba(255, 69, 58, .12);
+    --d2h-dark-del-border-color: rgba(255, 69, 58, .30);
+    --d2h-dark-del-highlight-bg-color: rgba(255, 69, 58, .36);
+    --d2h-dark-del-label-color: #ff453a;
+    --d2h-dark-info-bg-color: rgba(10, 132, 255, .10);
+    --d2h-dark-info-border-color: rgba(10, 132, 255, .30);
+    --d2h-dark-empty-placeholder-bg-color: rgba(255, 255, 255, .03);
+    --d2h-dark-empty-placeholder-border-color: var(--border);
+    --d2h-dark-selected-color: rgba(10, 132, 255, .22);
+    --d2h-dark-dim-color: #6e6e73;
+  }
+}
+
+html, body { margin: 0; padding: 0; }
+body {
+  font: 13px/1.45 var(--sans);
+  background: var(--bg);
+  color: var(--fg);
+  -webkit-font-smoothing: antialiased;
+}
+::selection { background: color-mix(in srgb, var(--accent) 30%, transparent); }
+a { color: var(--accent); }
+
+/* Scrollbars */
+::-webkit-scrollbar { width: 12px; height: 12px; }
+::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 6px; border: 3px solid transparent; background-clip: content-box; }
+::-webkit-scrollbar-track { background: transparent; }
+
+/* ---------- Markdown ---------- */
+.markdown-body {
+  box-sizing: border-box; max-width: 1200px; margin: 0 auto; padding: 40px 48px 96px;
+  font-family: var(--sans); font-size: 15px; line-height: 1.65;
+  background: transparent; color: var(--fg);
+  --fgColor-default: var(--fg);
+  --fgColor-muted: var(--fg-dim);
+  --fgColor-accent: var(--accent);
+  --bgColor-default: transparent;
+  --bgColor-muted: var(--bg-soft);
+  --borderColor-default: var(--border);
+  --borderColor-muted: var(--border);
+}
+.markdown-body h1, .markdown-body h2 { border-bottom-color: var(--border); letter-spacing: -.01em; }
+.markdown-body h1 { font-size: 2em; font-weight: 700; }
+.markdown-body code, .markdown-body pre, .markdown-body tt { font-family: var(--mono); }
+.markdown-body pre {
+  background: var(--bg-soft); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px;
+}
+.markdown-body :not(pre) > code { background: var(--bg-soft); border-radius: 5px; }
+.markdown-body pre code.hljs { padding: 0; background: transparent; }
+.markdown-body table { display: block; overflow-x: auto; width: max-content; max-width: 100%; border-collapse: separate; border-spacing: 0;
+  border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+.markdown-body table td { min-width: 60px; }
+.markdown-body table th, .markdown-body table td { border: none; border-bottom: 1px solid var(--border); padding: 7px 14px; }
+.markdown-body table tr:last-child td { border-bottom: none; }
+.markdown-body table th { background: var(--bg-soft); font-weight: 600; }
+.markdown-body table tr { background: transparent; border: none; }
+.markdown-body table tr:nth-child(2n) { background: color-mix(in srgb, var(--bg-soft) 50%, transparent); }
+.markdown-body blockquote { border-left: 3px solid var(--accent); color: var(--fg-dim); }
+.markdown-body img { border-radius: 8px; background: transparent; }
+.markdown-body hr { background: var(--border); height: 1px; }
+
+/* ---------- Diff ---------- */
+.dm-diff { padding: 18px 22px 80px; }
+.dm-header {
+  margin: 0 0 16px; padding: 14px 16px; border-radius: var(--radius);
+  font: 12.5px/1.5 var(--mono); white-space: pre-wrap;
+  background: var(--bg-soft); border: 1px solid var(--border); color: var(--fg);
+}
+.dm-empty { padding: 60px; text-align: center; color: var(--fg-dim); font-size: 14px; }
+
+.d2h-wrapper { font-family: var(--sans); }
+.d2h-file-list-wrapper {
+  margin: 0 0 16px; padding: 10px 14px; border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--bg-soft);
+}
+.d2h-file-list-header { font-weight: 600; }
+.d2h-file-list-title { font-weight: 600; }
+.d2h-file-list { border: none; }
+.d2h-file-list > li { border-bottom: 1px solid var(--border); padding: 5px 0; }
+.d2h-file-list > li:last-child { border-bottom: none; }
+.d2h-file-name { color: var(--fg); }
+.d2h-file-switch { color: var(--accent); }
+
+.d2h-file-wrapper {
+  border: 1px solid var(--border) !important; border-radius: var(--radius); margin-bottom: 18px;
+  overflow: clip; box-shadow: var(--shadow); background: var(--card);
+}
+.d2h-file-header {
+  position: sticky; top: 0; z-index: 3; height: auto; padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  backdrop-filter: saturate(180%) blur(20px); -webkit-backdrop-filter: saturate(180%) blur(20px);
+  background: color-mix(in srgb, var(--bg-soft) 82%, transparent) !important;
+}
+.d2h-file-name-wrapper { font-family: var(--sans); font-size: 13px; font-weight: 600; }
+.d2h-tag { border-radius: 999px; padding: 1px 8px; font-size: 10.5px; font-weight: 600; }
+.d2h-file-collapse { border-radius: 6px; border-color: var(--border); }
+
+.d2h-diff-table { font-family: var(--mono); font-size: 12.5px; }
+.d2h-code-line, .d2h-code-side-line { font-family: var(--mono); }
+.d2h-code-linenumber, .d2h-code-side-linenumber {
+  border: none !important; color: var(--d2h-dim-color);
+}
+.d2h-info { font-family: var(--mono); }
+.d2h-files-diff { gap: 0; }
+.d2h-file-side-diff:first-child { border-right: 1px solid var(--border); }
+
+/* ---------- Plain text ---------- */
+.dm-text { margin: 0; padding: 20px 24px; font: 12.5px/1.55 var(--mono); white-space: pre-wrap; }
+
+/* Task lists: checkbox instead of bullet */
+.markdown-body li:has(> input[type=checkbox]),
+.markdown-body li:has(> p > input[type=checkbox]) { list-style: none; }
+.markdown-body ul:has(> li > input[type=checkbox]) { padding-left: 1.2em; }
+.markdown-body input[type=checkbox] { accent-color: var(--accent); margin: 0 .5em 0 -1.2em; vertical-align: middle; opacity: 1; }
+
+/* highlight.js themes paint their own background; the diff colors must show through. */
+.d2h-wrapper .hljs, .d2h-wrapper code.hljs { background: transparent !important; padding: 0; }
+.d2h-code-line-ctn { background: transparent; }
+
+/* Changed lines use the same red / green as removed / added lines (diff2html default is yellow). */
+:root {
+  --d2h-change-del-color: var(--d2h-del-bg-color);
+  --d2h-change-ins-color: var(--d2h-ins-bg-color);
+  --d2h-dark-change-del-color: var(--d2h-dark-del-bg-color);
+  --d2h-dark-change-ins-color: var(--d2h-dark-ins-bg-color);
+}
