@@ -37,6 +37,12 @@ the way GitHub does, and stays out of the way.
   headings, bold, italic, lists, task lists, quotes, links, images, tables, code blocks.
 - For patches, smart quotes, dashes and line wrap stay off, so the patch still applies.
 
+**Share**
+- **Copy All** puts the whole file on the clipboard.
+- **Gmail** opens a new Gmail draft in your browser with the file as the body.
+  The subject is the patch title (`Subject:` line, without `[PATCH]`), or the first `#` heading of a Markdown file.
+  When the file is too long for a link, DiffMark copies it and you paste it with ⌘V.
+
 **Everywhere**
 - Native tabs: every file opens as a tab in the same window.
 - Light and dark theme follow macOS, or choose one in **View › Appearance**.
@@ -98,6 +104,7 @@ git format-patch -1 --stdout | open -f -a DiffMark
 | Edit on / off | ⌘E |
 | Save / Save As | ⌘S / ⌘⇧S |
 | Reload from disk | ⌘R |
+| Copy whole file / send with Gmail | ⌥⌘C / ⌘⇧M |
 | Find / next / previous | ⌘F / ⌘G / ⌘⇧G |
 | Zoom in / out / actual size | ⌘+ / ⌘− / ⌘0 |
 | Compare two files | ⌘⇧O |

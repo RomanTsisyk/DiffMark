@@ -118,6 +118,77 @@ final class FileWatcher {
 
 // MARK: - Viewer window (one tab = one window)
 
+enum MailSubject {
+    static let maxURLLength = 7500
+
+    static func from(text: String, kind: DocKind, fallback: String) -> String {
+        if kind == .diff, let s = patchSubject(text) { return s }
+        if kind == .markdown, let h = firstHeading(text) { return h }
+        return fallback
+    }
+
+    static func patchSubject(_ text: String) -> String? {
+        var lines = text.components(separatedBy: "\n").prefix(60).map { $0.hasSuffix("\r") ? String($0.dropLast()) : $0 }
+        guard let i = lines.firstIndex(where: { $0.hasPrefix("Subject:") }) else { return nil }
+        var value = String(lines[i].dropFirst("Subject:".count))
+        lines = Array(lines[(i + 1)...])
+        for l in lines {
+            guard let c = l.first, c == " " || c == "\t" else { break }
+            value += l
+        }
+        var s = decodeEncodedWords(value).trimmingCharacters(in: .whitespaces)
+        if s.hasPrefix("["), let close = s.firstIndex(of: "]"), s[s.startIndex...close].uppercased().contains("PATCH") {
+            s = String(s[s.index(after: close)...]).trimmingCharacters(in: .whitespaces)
+        }
+        return s.isEmpty ? nil : s
+    }
+
+    static func firstHeading(_ text: String) -> String? {
+        for l in text.components(separatedBy: "\n").prefix(80) where l.hasPrefix("# ") {
+            let h = l.dropFirst(2).trimmingCharacters(in: .whitespaces)
+            if !h.isEmpty { return h }
+        }
+        return nil
+    }
+
+    // RFC 2047 encoded words, as git format-patch writes them for non-ASCII subjects.
+    static func decodeEncodedWords(_ s: String) -> String {
+        guard s.contains("=?") else { return s }
+        let re = try! NSRegularExpression(pattern: "=\\?([^?]+)\\?([QqBb])\\?([^?]*)\\?=(\\s+(?==\\?))?")
+        let ns = s as NSString
+        var out = ""
+        var last = 0
+        for m in re.matches(in: s, range: NSRange(location: 0, length: ns.length)) {
+            out += ns.substring(with: NSRange(location: last, length: m.range.location - last))
+            let charset = ns.substring(with: m.range(at: 1))
+            let mode = ns.substring(with: m.range(at: 2)).uppercased()
+            let payload = ns.substring(with: m.range(at: 3))
+            var data: Data?
+            if mode == "B" {
+                data = Data(base64Encoded: payload)
+            } else {
+                var bytes: [UInt8] = []
+                var it = Array(payload.utf8)[...]
+                while let b = it.popFirst() {
+                    if b == UInt8(ascii: "_") { bytes.append(0x20) }
+                    else if b == UInt8(ascii: "="), it.count >= 2,
+                            let v = UInt8(String(decoding: it.prefix(2), as: UTF8.self), radix: 16) {
+                        bytes.append(v); it = it.dropFirst(2)
+                    } else { bytes.append(b) }
+                }
+                data = Data(bytes)
+            }
+            let cfEnc = CFStringConvertIANACharSetNameToEncoding(charset as CFString)
+            let enc = cfEnc == kCFStringEncodingInvalidId ? String.Encoding.utf8
+                : String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(cfEnc))
+            out += data.flatMap { String(data: $0, encoding: enc) } ?? ns.substring(with: m.range)
+            last = m.range.location + m.range.length
+        }
+        out += ns.substring(from: last)
+        return out
+    }
+}
+
 final class ViewerController: NSWindowController, NSWindowDelegate, WKNavigationDelegate, NSToolbarDelegate, NSTextViewDelegate, NSSearchFieldDelegate {
     private(set) var url: URL?
     private var titleOverride: String?
@@ -146,6 +217,8 @@ final class ViewerController: NSWindowController, NSWindowDelegate, WKNavigation
     private static let modeID = NSToolbarItem.Identifier("mode")
     private static let editID = NSToolbarItem.Identifier("edit")
     private static let searchID = NSToolbarItem.Identifier("search")
+    private static let copyID = NSToolbarItem.Identifier("copy")
+    private static let mailID = NSToolbarItem.Identifier("mail")
 
     init(url: URL?, text: String, encoding: String.Encoding, title: String? = nil) {
         self.url = url
@@ -246,7 +319,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate, WKNavigation
     }
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [Self.modeID, .flexibleSpace, Self.editID, Self.searchID]
+        [Self.modeID, .flexibleSpace, Self.copyID, Self.mailID, Self.editID, Self.searchID]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -281,6 +354,20 @@ final class ViewerController: NSWindowController, NSWindowDelegate, WKNavigation
             editButton = b
             item.view = b
             item.label = "Edit"
+        case Self.copyID:
+            let b = NSButton(image: NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: "Copy All")!,
+                             target: self, action: #selector(copyAll(_:)))
+            b.bezelStyle = .toolbar
+            b.toolTip = "Copy the whole file to the clipboard (⌥⌘C)"
+            item.view = b
+            item.label = "Copy All"
+        case Self.mailID:
+            let b = NSButton(image: NSImage(systemSymbolName: "envelope", accessibilityDescription: "Send with Gmail")!,
+                             target: self, action: #selector(sendWithGmail(_:)))
+            b.bezelStyle = .toolbar
+            b.toolTip = "Open a Gmail draft with this file (⇧⌘M)"
+            item.view = b
+            item.label = "Gmail"
         case Self.searchID:
             let s = NSSearchField()
             s.placeholderString = "Find"
@@ -757,6 +844,37 @@ final class ViewerController: NSWindowController, NSWindowDelegate, WKNavigation
         }
     }
 
+    // MARK: Copy and mail
+
+    private var currentText: String { isEditing ? editor.string : text }
+
+    @objc func copyAll(_ sender: Any?) {
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(currentText, forType: .string)
+    }
+
+    @objc func sendWithGmail(_ sender: Any?) {
+        let body = currentText
+        let subject = MailSubject.from(text: body, kind: kind, fallback: titleOverride ?? url?.lastPathComponent ?? "Untitled")
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "-._~")
+        func enc(_ v: String) -> String { v.addingPercentEncoding(withAllowedCharacters: allowed) ?? "" }
+        let base = "https://mail.google.com/mail/?view=cm&fs=1&tf=1&su=\(enc(subject))"
+        let full = base + "&body=\(enc(body))"
+        let fits = full.utf8.count <= MailSubject.maxURLLength
+        let link = fits ? full : base + "&body=\(enc("Paste the file here (⌘V).\n"))"
+        if !fits { copyAll(nil) }
+        guard let target = URL(string: link) else { NSSound.beep(); return }
+        NSWorkspace.shared.open(target)
+        if !fits, let window {
+            let a = NSAlert()
+            a.messageText = "The file is too long for a Gmail link"
+            a.informativeText = "DiffMark copied the whole file to the clipboard. Paste it into the draft body with ⌘V."
+            a.beginSheetModal(for: window)
+        }
+    }
+
     // MARK: Menu validation
 
     @objc func validateMenuItem(_ item: NSMenuItem) -> Bool {
@@ -770,6 +888,8 @@ final class ViewerController: NSWindowController, NSWindowDelegate, WKNavigation
         case #selector(toggleEditing(_:)):
             item.state = isEditing ? .on : .off
             return true
+        case #selector(copyAll(_:)), #selector(sendWithGmail(_:)):
+            return !currentText.isEmpty
         case #selector(formatBold(_:)), #selector(formatItalic(_:)), #selector(formatCode(_:)),
              #selector(formatLink(_:)), #selector(formatHeading(_:)), #selector(formatBullet(_:)),
              #selector(formatTask(_:)), #selector(formatQuote(_:)), #selector(formatH1(_:)),
@@ -1017,6 +1137,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let saveAs = fileMenu.addItem(withTitle: "Save As…", action: #selector(ViewerController.saveDocumentAs(_:)), keyEquivalent: "s")
         saveAs.keyEquivalentModifierMask = [.command, .shift]
         fileMenu.addItem(withTitle: "Reload from Disk", action: #selector(ViewerController.reloadDocument(_:)), keyEquivalent: "r")
+        fileMenu.addItem(.separator())
+        let copyAllItem = fileMenu.addItem(withTitle: "Copy Whole File", action: #selector(ViewerController.copyAll(_:)), keyEquivalent: "c")
+        copyAllItem.keyEquivalentModifierMask = [.command, .option]
+        fileMenu.addItem(withTitle: "Send with Gmail…", action: #selector(ViewerController.sendWithGmail(_:)), keyEquivalent: "M")
         fileItem.submenu = fileMenu
         main.addItem(fileItem)
 
