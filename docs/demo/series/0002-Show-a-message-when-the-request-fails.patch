@@ -1,0 +1,43 @@
+From ddd5a5f62e36000d50d97ff23f4ead671a1ce857 Mon Sep 17 00:00:00 2001
+From: Jane Doe <jane@example.com>
+Date: Sat, 19 Dec 2026 23:00:44 +0100
+Subject: [PATCH 2/3] Show a message when the request fails
+
+---
+ src/ui/ForecastScreen.kt | 10 +++++++---
+ src/ui/Strings.kt        |  3 +++
+ 2 files changed, 10 insertions(+), 3 deletions(-)
+ create mode 100644 src/ui/Strings.kt
+
+diff --git a/src/ui/ForecastScreen.kt b/src/ui/ForecastScreen.kt
+index 8cef1c0..69a865f 100644
+--- a/src/ui/ForecastScreen.kt
++++ b/src/ui/ForecastScreen.kt
+@@ -2,8 +2,12 @@ package demo.ui
+ 
+ class ForecastScreen(private val api: ForecastApi) {
+     fun show(city: String) {
+-        val forecast = api.load(city)
+-        title = forecast.city
+-        subtitle = forecast.temperature.toString()
++        try {
++            val forecast = api.load(city)
++            title = forecast.city
++            subtitle = forecast.temperature.toString()
++        } catch (e: HttpException) {
++            subtitle = "No connection"
++        }
+     }
+ }
+diff --git a/src/ui/Strings.kt b/src/ui/Strings.kt
+new file mode 100644
+index 0000000..286177a
+--- /dev/null
++++ b/src/ui/Strings.kt
+@@ -0,0 +1,3 @@
++package demo.ui
++
++const val NO_CONNECTION = "No connection"
+-- 
+2.51.0
+

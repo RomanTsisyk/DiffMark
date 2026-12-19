@@ -116,6 +116,15 @@ final class FileWatcher {
     deinit { stop() }
 }
 
+/// WKUserContentController keeps its handler alive; this breaks the cycle.
+final class MessageProxy: NSObject, WKScriptMessageHandler {
+    weak var owner: ViewerController?
+    func userContentController(_ c: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.frameInfo.isMainFrame, let body = message.body as? [String: Any] else { return }
+        owner?.received(body)
+    }
+}
+
 // MARK: - Viewer window (one tab = one window)
 
 enum MailSubject {
@@ -201,6 +210,11 @@ final class ViewerController: NSWindowController, NSWindowDelegate, WKNavigation
     private var reloadPending = false
     private var previewWork: DispatchWorkItem?
     private var didPlaceDivider = false
+    private(set) var series: PatchSeries?
+    private var folderWatcher: FileWatcher?
+    private var ignoreWhitespace = false
+    private var applyResult: [String: Any]?
+    private var applyRun = 0
     private let split = NSSplitView()
 
     private let webView: WKWebView
@@ -213,22 +227,35 @@ final class ViewerController: NSWindowController, NSWindowDelegate, WKNavigation
     private weak var modeControl: NSSegmentedControl?
     private weak var editButton: NSButton?
     private weak var searchField: NSSearchField?
+    private weak var whitespaceButton: NSButton?
+    private weak var applyButton: NSButton?
 
     private static let modeID = NSToolbarItem.Identifier("mode")
     private static let editID = NSToolbarItem.Identifier("edit")
     private static let searchID = NSToolbarItem.Identifier("search")
     private static let copyID = NSToolbarItem.Identifier("copy")
     private static let mailID = NSToolbarItem.Identifier("mail")
+    private static let sidebarID = NSToolbarItem.Identifier("sidebar")
+    private static let whitespaceID = NSToolbarItem.Identifier("whitespace")
+    private static let applyID = NSToolbarItem.Identifier("apply")
 
-    init(url: URL?, text: String, encoding: String.Encoding, title: String? = nil) {
+    static var sidebarVisible: Bool {
+        get { UserDefaults.standard.object(forKey: "sidebar") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "sidebar") }
+    }
+
+    init(url: URL?, text: String, encoding: String.Encoding, title: String? = nil, series: PatchSeries? = nil) {
         self.url = url
         self.text = text
         self.encoding = encoding
         self.titleOverride = title
+        self.series = series
         self.kind = DocKind.detect(url: url, text: text)
 
         let config = WKWebViewConfiguration()
         config.preferences.setValue(true, forKey: "developerExtrasEnabled")
+        let proxy = MessageProxy()
+        config.userContentController.add(proxy, name: "dm")
         webView = WKWebView(frame: .zero, configuration: config)
         webView.setValue(false, forKey: "drawsBackground")
 
@@ -244,6 +271,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate, WKNavigation
         window.minSize = NSSize(width: 500, height: 300)
         window.titlebarSeparatorStyle = .automatic
         super.init(window: window)
+        proxy.owner = self
         window.delegate = self
 
         setUpContent()
@@ -253,6 +281,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate, WKNavigation
         NotificationCenter.default.addObserver(self, selector: #selector(zoomChanged), name: Zoom.changed, object: nil)
         loadPage()
         startWatching()
+        watchFolder()
     }
 
     @objc private func zoomChanged() { applyZoom() }
@@ -319,7 +348,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate, WKNavigation
     }
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [Self.modeID, .flexibleSpace, Self.copyID, Self.mailID, Self.editID, Self.searchID]
+        [Self.sidebarID, Self.modeID, Self.whitespaceID, .flexibleSpace, Self.applyID, Self.copyID, Self.mailID, Self.editID, Self.searchID]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -354,20 +383,19 @@ final class ViewerController: NSWindowController, NSWindowDelegate, WKNavigation
             editButton = b
             item.view = b
             item.label = "Edit"
+        case Self.sidebarID:
+            setUp(item, "sidebar.left", "Sidebar", "Show or hide the sidebar (⌥⌘S)", #selector(toggleSidebar(_:)))
+        case Self.whitespaceID:
+            let b = setUp(item, "space", "Ignore Whitespace", "Hide changes that are only spaces and indents (⌘3)", #selector(toggleWhitespace(_:)))
+            b.setButtonType(.pushOnPushOff)
+            whitespaceButton = b
+        case Self.applyID:
+            applyButton = setUp(item, "checkmark.seal", "Check If It Applies",
+                                "Check if this patch applies to a folder (⌥⌘A)", #selector(checkApply(_:)))
         case Self.copyID:
-            let b = NSButton(image: NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: "Copy All")!,
-                             target: self, action: #selector(copyAll(_:)))
-            b.bezelStyle = .toolbar
-            b.toolTip = "Copy the whole file to the clipboard (⌥⌘C)"
-            item.view = b
-            item.label = "Copy All"
+            setUp(item, "doc.on.doc", "Copy All", "Copy the whole file to the clipboard (⌥⌘C)", #selector(copyAll(_:)))
         case Self.mailID:
-            let b = NSButton(image: NSImage(systemSymbolName: "envelope", accessibilityDescription: "Send with Gmail")!,
-                             target: self, action: #selector(sendWithGmail(_:)))
-            b.bezelStyle = .toolbar
-            b.toolTip = "Open a Gmail draft with this file (⇧⌘M)"
-            item.view = b
-            item.label = "Gmail"
+            setUp(item, "envelope", "Gmail", "Open a Gmail draft with this file (⇧⌘M)", #selector(sendWithGmail(_:)))
         case Self.searchID:
             let s = NSSearchField()
             s.placeholderString = "Find"
@@ -386,7 +414,23 @@ final class ViewerController: NSWindowController, NSWindowDelegate, WKNavigation
         return item
     }
 
+    @discardableResult
+    private func setUp(_ item: NSToolbarItem, _ symbol: String, _ label: String, _ tip: String, _ action: Selector) -> NSButton {
+        let b = NSButton(image: NSImage(systemSymbolName: symbol, accessibilityDescription: label)!, target: self, action: action)
+        b.bezelStyle = .toolbar
+        b.toolTip = tip
+        item.view = b
+        item.label = label
+        let menu = NSMenuItem(title: label, action: action, keyEquivalent: "")
+        menu.target = self
+        item.menuFormRepresentation = menu
+        return b
+    }
+
     private func refreshControls() {
+        whitespaceButton?.state = ignoreWhitespace ? .on : .off
+        whitespaceButton?.isEnabled = kind == .diff && !isEditing
+        applyButton?.isEnabled = kind == .diff && !isEditing
         modeControl?.selectedSegment = (mode == .sideBySide) ? 0 : 1
         modeControl?.isEnabled = (kind == .diff) && !isEditing
         editButton?.state = isEditing ? .on : .off
@@ -398,7 +442,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate, WKNavigation
         let name = titleOverride ?? url?.lastPathComponent ?? "Untitled"
         window?.title = isEditing ? "\(name) — editing" : name
         window?.representedURL = url
-        window?.tab.title = name
+        window?.tab.title = series?.folder.lastPathComponent ?? name
     }
 
     // MARK: Page
@@ -418,7 +462,11 @@ final class ViewerController: NSWindowController, NSWindowDelegate, WKNavigation
             "text": text,
             "mode": mode.rawValue,
             "key": url?.path ?? (titleOverride ?? "untitled"),
+            "sidebar": Self.sidebarVisible && !isEditing,
+            "ignoreWhitespace": ignoreWhitespace,
         ]
+        if let series { payload["series"] = series.payload(selected: url) }
+        if let applyResult { payload["apply"] = applyResult }
         if let dir = url?.deletingLastPathComponent() {
             payload["baseHref"] = dir.absoluteString
         }
@@ -441,6 +489,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate, WKNavigation
             return decisionHandler(.allow)
         }
         decisionHandler(.cancel)
+        guard action.navigationType == .linkActivated else { return }
         if target.isFileURL {
             let ext = target.pathExtension.lowercased()
             if DocKind.diffExtensions.contains(ext) || DocKind.markdownExtensions.contains(ext) {
@@ -479,6 +528,163 @@ final class ViewerController: NSWindowController, NSWindowDelegate, WKNavigation
         webView.evaluateJavaScript("window.DM.setMode('\(m.rawValue)')", completionHandler: nil)
     }
 
+    private func js(_ call: String) {
+        guard pageLoaded else { return }
+        webView.evaluateJavaScript("window.DM." + call, completionHandler: nil)
+    }
+
+    @objc func toggleSidebar(_ sender: Any?) {
+        Self.sidebarVisible.toggle()
+        for c in AppDelegate.shared.controllers where !c.isEditing { c.js("setSidebar(\(Self.sidebarVisible))") }
+    }
+
+    @objc func toggleWhitespace(_ sender: Any?) {
+        ignoreWhitespace.toggle()
+        refreshControls()
+        js("setIgnoreWhitespace(\(ignoreWhitespace))")
+    }
+
+    func received(_ message: [String: Any]) {
+        switch message["type"] as? String {
+        case "selectPatch": if let i = message["index"] as? Int { selectPatch(i) }
+        case "chooseRepo": chooseRepo()
+        case "closeApply": setApplyResult(nil)
+        default: break
+        }
+    }
+
+    // MARK: Patch series
+
+    @discardableResult
+    private func selectPatch(_ i: Int) -> Bool {
+        guard let series, series.items.indices.contains(i), series.items[i].url != url else { return true }
+        guard confirmDiscard() else { return false }
+        do {
+            let target = series.items[i].url
+            let (t, enc) = try readText(target)
+            if isEditing { window?.isDocumentEdited = false; setEditing(false) }
+            text = t
+            encoding = enc
+            url = target
+            window?.isDocumentEdited = false
+            applyRun += 1
+            applyResult = nil
+            watcher?.stop()
+            startWatching()
+            updateTitle()
+            render()
+            return true
+        } catch {
+            NSAlert(error: error).runModal()
+            return false
+        }
+    }
+
+    private func stepPatch(_ d: Int) {
+        guard let series, let i = series.items.firstIndex(where: { $0.url == url }) else { return }
+        selectPatch(i + d)
+    }
+
+    @objc func nextPatch(_ sender: Any?) { stepPatch(1) }
+    @objc func previousPatch(_ sender: Any?) { stepPatch(-1) }
+
+    private func watchFolder() {
+        guard let folder = series?.folder else { return }
+        folderWatcher = FileWatcher(url: folder) { [weak self] in self?.rescanSeries() }
+    }
+
+    private func rescanSeries() {
+        guard let folder = series?.folder else { return }
+        let fresh = PatchSeries(folder: folder)
+        guard !fresh.items.isEmpty else { return }
+        series = fresh
+        if !fresh.items.contains(where: { $0.url == url }) && window?.isDocumentEdited != true { selectPatch(0) }
+        else if !isEditing { render() }
+    }
+
+    // MARK: Apply check
+
+    private static var lastRepo: URL? {
+        get { UserDefaults.standard.string(forKey: "applyFolder").map { URL(fileURLWithPath: $0) } }
+        set { UserDefaults.standard.set(newValue?.path, forKey: "applyFolder") }
+    }
+
+    private func setApplyResult(_ r: [String: Any]?) {
+        applyResult = r
+        guard let r, let data = try? JSONSerialization.data(withJSONObject: r) else { return js("setApply(null)") }
+        js("setApply(\(String(decoding: data, as: UTF8.self)))")
+    }
+
+    @objc func checkApply(_ sender: Any?) {
+        guard kind == .diff, !isEditing else { return }
+        var isDir: ObjCBool = false
+        if let repo = Self.lastRepo, FileManager.default.fileExists(atPath: repo.path, isDirectory: &isDir), isDir.boolValue {
+            runApplyCheck(repo)
+        } else {
+            chooseRepo()
+        }
+    }
+
+    @objc func chooseApplyFolder(_ sender: Any?) { chooseRepo() }
+
+    private func chooseRepo() {
+        guard let window else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.directoryURL = Self.lastRepo
+        panel.prompt = "Check"
+        panel.message = "Select the repository folder. DiffMark only reads it."
+        panel.beginSheetModal(for: window) { [weak self] r in
+            guard r == .OK, let u = panel.url else { return }
+            Self.lastRepo = u
+            self?.runApplyCheck(u)
+        }
+    }
+
+    private func runApplyCheck(_ repo: URL) {
+        var patches = [ApplyCheck.Patch(name: url?.lastPathComponent ?? "This patch", text: text)]
+        if let series {
+            patches = series.items.compactMap { item in
+                if item.url == url { return .init(name: item.url.lastPathComponent, text: text) }
+                return (try? readText(item.url)).map { .init(name: item.url.lastPathComponent, text: $0.0) }
+            }
+        }
+        applyRun += 1
+        let run = applyRun
+        setApplyResult(["status": "running", "title": "Checking…", "detail": repo.path])
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let (failed, result) = ApplyCheck.check(patches, folder: repo)
+            DispatchQueue.main.async {
+                guard let self, self.applyRun == run else { return }
+                if let failed, let i = self.series?.items.firstIndex(where: { $0.url.lastPathComponent == patches[failed].name }) {
+                    self.selectPatch(i)
+                }
+                self.setApplyResult(result)
+            }
+        }
+    }
+
+    // MARK: PDF
+
+    @objc func exportPDF(_ sender: Any?) {
+        guard kind == .markdown, let window else { return }
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.pdf]
+        panel.nameFieldStringValue = (url?.deletingPathExtension().lastPathComponent ?? "Untitled") + ".pdf"
+        panel.beginSheetModal(for: window) { [weak self] r in
+            guard let self, r == .OK, let target = panel.url else { return }
+            PDFExport.start(text: self.currentText, source: self.url, to: target) { ok in
+                if ok { return NSWorkspace.shared.activateFileViewerSelecting([target]) }
+                let a = NSAlert()
+                a.messageText = "DiffMark could not make the PDF."
+                a.runModal()
+            }
+        }
+    }
+
+    // MARK: Editing
+
     @objc func toggleEditing(_ sender: Any?) {
         setEditing(!isEditing)
     }
@@ -500,7 +706,10 @@ final class ViewerController: NSWindowController, NSWindowDelegate, WKNavigation
 
     private func setEditing(_ on: Bool) {
         if on == isEditing { refreshControls(); return }
+        isEditing = on
         if on {
+            applyRun += 1
+            applyResult = nil
             editor.string = text
             editor.setSelectedRange(NSRange(location: 0, length: 0))
             editor.undoManager?.removeAllActions()
@@ -527,7 +736,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate, WKNavigation
             split.adjustSubviews()
             render()
         }
-        isEditing = on
+        if on && livePreview { render() }
         refreshControls()
         updateTitle()
     }
@@ -736,6 +945,8 @@ final class ViewerController: NSWindowController, NSWindowDelegate, WKNavigation
         if t == text && !force { return }
         text = t
         encoding = enc
+        applyRun += 1
+        applyResult = nil
         kind = DocKind.detect(url: url, text: t)
         window?.isDocumentEdited = false
         if isEditing {
@@ -888,6 +1099,20 @@ final class ViewerController: NSWindowController, NSWindowDelegate, WKNavigation
         case #selector(toggleEditing(_:)):
             item.state = isEditing ? .on : .off
             return true
+        case #selector(toggleSidebar(_:)):
+            item.state = Self.sidebarVisible ? .on : .off
+            return !isEditing && kind != .text
+        case #selector(toggleWhitespace(_:)):
+            item.state = ignoreWhitespace ? .on : .off
+            return kind == .diff && !isEditing
+        case #selector(checkApply(_:)), #selector(chooseApplyFolder(_:)):
+            return kind == .diff && !isEditing
+        case #selector(nextPatch(_:)):
+            return series != nil && series?.items.last?.url != url
+        case #selector(previousPatch(_:)):
+            return series != nil && series?.items.first?.url != url
+        case #selector(exportPDF(_:)):
+            return kind == .markdown
         case #selector(copyAll(_:)), #selector(sendWithGmail(_:)):
             return !currentText.isEmpty
         case #selector(formatBold(_:)), #selector(formatItalic(_:)), #selector(formatCode(_:)),
@@ -926,6 +1151,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate, WKNavigation
 
     func windowWillClose(_ notification: Notification) {
         watcher?.stop()
+        folderWatcher?.stop()
         AppDelegate.shared.controllers.removeAll { $0 === self }
     }
 }
@@ -974,7 +1200,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func open(urls: [URL]) {
         for url in urls {
             let std = url.standardizedFileURL
-            if let existing = controllers.first(where: { $0.url?.standardizedFileURL == std }) {
+            var isDir: ObjCBool = false
+            if FileManager.default.fileExists(atPath: std.path, isDirectory: &isDir), isDir.boolValue {
+                openSeries(std)
+                continue
+            }
+            if let existing = controllers.first(where: { $0.series == nil && $0.url?.standardizedFileURL == std }) {
                 existing.window?.makeKeyAndOrderFront(nil)
                 continue
             }
@@ -986,6 +1217,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 NSAlert(error: error).runModal()
             }
         }
+    }
+
+    private func openSeries(_ folder: URL) {
+        if let existing = controllers.first(where: { $0.series?.folder == folder }) {
+            existing.window?.makeKeyAndOrderFront(nil)
+            return
+        }
+        let series = PatchSeries(folder: folder)
+        guard let first = series.items.first?.url, let (text, enc) = try? readText(first) else {
+            let a = NSAlert()
+            a.messageText = "“\(folder.lastPathComponent)” has no .patch or .diff files."
+            a.runModal()
+            return
+        }
+        show(ViewerController(url: first, text: text, encoding: enc, series: series))
+        NSDocumentController.shared.noteNewRecentDocumentURL(folder)
     }
 
     private func show(_ c: ViewerController) {
@@ -1005,8 +1252,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc func openDocument(_ sender: Any?) {
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = true
-        panel.canChooseDirectories = false
-        panel.message = "Open diffs, patches or Markdown files. Each file opens in its own tab."
+        panel.canChooseDirectories = true
+        panel.message = "Open diffs, patches or Markdown files, or a folder with a patch series. Each one opens in its own tab."
         NSApp.activate(ignoringOtherApps: true)
         guard panel.runModal() == .OK else { return }
         open(urls: panel.urls)
@@ -1129,6 +1376,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         recentMenu.addItem(withTitle: "Clear Menu", action: #selector(NSDocumentController.clearRecentDocuments(_:)), keyEquivalent: "")
         recent.submenu = recentMenu
         fileMenu.addItem(recent)
+        fileMenu.addItem(.separator())
+        let apply = fileMenu.addItem(withTitle: "Check If Patch Applies", action: #selector(ViewerController.checkApply(_:)), keyEquivalent: "a")
+        apply.keyEquivalentModifierMask = [.command, .option]
+        fileMenu.addItem(withTitle: "Check in Another Folder…", action: #selector(ViewerController.chooseApplyFolder(_:)), keyEquivalent: "")
         let cmp = fileMenu.addItem(withTitle: "Compare Two Files…", action: #selector(compareFiles(_:)), keyEquivalent: "o")
         cmp.keyEquivalentModifierMask = [.command, .shift]
         fileMenu.addItem(.separator())
@@ -1141,6 +1392,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let copyAllItem = fileMenu.addItem(withTitle: "Copy Whole File", action: #selector(ViewerController.copyAll(_:)), keyEquivalent: "c")
         copyAllItem.keyEquivalentModifierMask = [.command, .option]
         fileMenu.addItem(withTitle: "Send with Gmail…", action: #selector(ViewerController.sendWithGmail(_:)), keyEquivalent: "M")
+        fileMenu.addItem(withTitle: "Export as PDF…", action: #selector(ViewerController.exportPDF(_:)), keyEquivalent: "E")
         fileItem.submenu = fileMenu
         main.addItem(fileItem)
 
@@ -1194,6 +1446,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let viewMenu = NSMenu(title: "View")
         viewMenu.addItem(withTitle: "Side by Side", action: #selector(ViewerController.showSideBySide(_:)), keyEquivalent: "1")
         viewMenu.addItem(withTitle: "Inline", action: #selector(ViewerController.showInline(_:)), keyEquivalent: "2")
+        viewMenu.addItem(withTitle: "Ignore Whitespace", action: #selector(ViewerController.toggleWhitespace(_:)), keyEquivalent: "3")
+        viewMenu.addItem(.separator())
+        let sidebar = viewMenu.addItem(withTitle: "Sidebar", action: #selector(ViewerController.toggleSidebar(_:)), keyEquivalent: "s")
+        sidebar.keyEquivalentModifierMask = [.command, .option]
+        viewMenu.addItem(withTitle: "Next Patch", action: #selector(ViewerController.nextPatch(_:)), keyEquivalent: "]")
+        viewMenu.addItem(withTitle: "Previous Patch", action: #selector(ViewerController.previousPatch(_:)), keyEquivalent: "[")
         viewMenu.addItem(.separator())
         viewMenu.addItem(withTitle: "Zoom In", action: #selector(ViewerController.zoomIn(_:)), keyEquivalent: "+")
         let zin2 = viewMenu.addItem(withTitle: "Zoom In", action: #selector(ViewerController.zoomIn(_:)), keyEquivalent: "=")
@@ -1244,6 +1502,38 @@ if CommandLine.arguments.contains("--set-defaults") {
 }
 
 let app = NSApplication.shared
+
+// DiffMark --export-pdf notes.md notes.pdf
+if let i = CommandLine.arguments.firstIndex(of: "--export-pdf") {
+    let args = Array(CommandLine.arguments[(i + 1)...])
+    guard args.count == 2, let (text, _) = try? readText(URL(fileURLWithPath: args[0])) else {
+        print("Usage: DiffMark --export-pdf <file.md> <file.pdf>")
+        exit(2)
+    }
+    app.setActivationPolicy(.prohibited)
+    DispatchQueue.main.async {
+        PDFExport.start(text: text, source: URL(fileURLWithPath: args[0]).absoluteURL, to: URL(fileURLWithPath: args[1]).absoluteURL) { exit($0 ? 0 : 1) }
+    }
+    app.run()
+}
+
+// DiffMark --check-apply <folder> <patch>...
+if let i = CommandLine.arguments.firstIndex(of: "--check-apply") {
+    let args = Array(CommandLine.arguments[(i + 1)...])
+    guard args.count >= 2 else { print("Usage: DiffMark --check-apply <folder> <patch>..."); exit(2) }
+    let patches = args.dropFirst().compactMap { path in
+        (try? readText(URL(fileURLWithPath: path))).map { ApplyCheck.Patch(name: (path as NSString).lastPathComponent, text: $0.0) }
+    }
+    guard patches.count == args.count - 1 else { print("Cannot read the patch files"); exit(2) }
+    let (_, r) = ApplyCheck.check(patches, folder: URL(fileURLWithPath: args[0]))
+    print("\(r["title"] ?? "")\n\(r["detail"] ?? "")")
+    for f in r["files"] as? [[String: Any]] ?? [] {
+        let hunks = (f["rejected"] as? [Int] ?? []).map(String.init).joined(separator: ", ")
+        print("  \(f["path"]!): \(f["message"]!)" + (hunks.isEmpty ? "" : " Hunks: \(hunks)"))
+    }
+    exit(r["status"] as? String == "ok" ? 0 : 1)
+}
+
 let delegate = AppDelegate()
 AppDelegate.shared = delegate
 app.delegate = delegate

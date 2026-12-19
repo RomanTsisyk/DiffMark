@@ -1,0 +1,41 @@
+From 020fe81f55eed48bf5130a3090f29af192c1f64f Mon Sep 17 00:00:00 2001
+From: Jane Doe <jane@example.com>
+Date: Sat, 19 Dec 2026 23:00:44 +0100
+Subject: [PATCH 3/3] Round the temperature
+
+---
+ src/ui/ForecastScreen.kt | 4 ++--
+ src/weather/Forecast.kt  | 1 +
+ 2 files changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/src/ui/ForecastScreen.kt b/src/ui/ForecastScreen.kt
+index 69a865f..1bfeb5c 100644
+--- a/src/ui/ForecastScreen.kt
++++ b/src/ui/ForecastScreen.kt
+@@ -5,9 +5,9 @@ class ForecastScreen(private val api: ForecastApi) {
+         try {
+             val forecast = api.load(city)
+             title = forecast.city
+-            subtitle = forecast.temperature.toString()
++            subtitle = forecast.temperature.roundToInt().toString() + "°"
+         } catch (e: HttpException) {
+-            subtitle = "No connection"
++            subtitle = NO_CONNECTION
+         }
+     }
+ }
+diff --git a/src/weather/Forecast.kt b/src/weather/Forecast.kt
+index f335922..f9af1d2 100644
+--- a/src/weather/Forecast.kt
++++ b/src/weather/Forecast.kt
+@@ -2,6 +2,7 @@ package demo.weather
+ 
+ data class Forecast(
+     val city: String,
++    val summary: String = "",
+     val temperature: Double,
+ )
+ 
+-- 
+2.51.0
+

@@ -11,6 +11,8 @@ cp $N/@highlightjs/cdn-assets/highlight.min.js $W/
 cp $N/@highlightjs/cdn-assets/styles/github.min.css $W/hljs-light.css
 cp $N/@highlightjs/cdn-assets/styles/github-dark.min.css $W/hljs-dark.css
 cp $N/github-markdown-css/github-markdown.css $W/
+cp $N/mermaid/dist/mermaid.min.js $W/
+cp $N/mermaid/LICENSE $W/LICENSE-mermaid
 cp $N/diff2html/LICENSE.md $W/LICENSE-diff2html 2>/dev/null || cp $N/diff2html/LICENSE* $W/LICENSE-diff2html
 cp $N/marked/LICENSE.md $W/LICENSE-marked
 cp $N/@highlightjs/cdn-assets/LICENSE $W/LICENSE-highlightjs
